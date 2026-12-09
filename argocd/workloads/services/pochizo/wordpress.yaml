@@ -65,7 +65,7 @@ spec:
               mountPath: /wp-content
       containers:
         - name: wordpress
-          image: wordpress:6.7-php8.3-apache
+          image: wordpress:7.2-php8.3-apache
           ports:
             - name: http
               containerPort: 80
