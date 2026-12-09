@@ -1,0 +1,73 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: pochizo-daigo-suhara-redirect
+spec:
+  parentRefs:
+    - name: public
+      namespace: gateway-system
+      sectionName: http
+    - name: public
+      namespace: gateway-system
+      sectionName: https-daigo-suhara-com
+  hostnames: [daigo-suhara.com]
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect:
+            hostname: www.pochizo.com
+            scheme: https
+            statusCode: 301
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: pochizo-http-redirect
+spec:
+  parentRefs:
+    - name: public
+      namespace: gateway-system
+      sectionName: http
+  hostnames: [www.pochizo.com]
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect:
+            scheme: https
+            statusCode: 301
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: pochizo-apex-redirect
+spec:
+  parentRefs:
+    - name: public
+      namespace: gateway-system
+      sectionName: http
+    - name: public
+      namespace: gateway-system
+      sectionName: https-pochizo-com
+  hostnames: [pochizo.com]
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect:
+            hostname: www.pochizo.com
+            scheme: https
+            statusCode: 301
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: pochizo
+spec:
+  parentRefs:
+    - name: public
+      namespace: gateway-system
+      sectionName: https-www-pochizo-com
+  hostnames: [www.pochizo.com]
+  rules:
+    - backendRefs:
+        - name: pochizo
+          port: 80

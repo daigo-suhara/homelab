@@ -1,0 +1,38 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: pochizo
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "30"
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/daigo-suhara/homelab.git
+    targetRevision: HEAD
+    path: argocd/workloads/services/pochizo
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: pochizo
+  syncPolicy:
+    automated: { prune: true, selfHeal: true }
+    syncOptions: [CreateNamespace=true, ServerSideApply=true]
+---
+apiVersion: argocd-image-updater.argoproj.io/v1alpha1
+kind: ImageUpdater
+metadata:
+  name: pochizo
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-5"
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  writeBackConfig:
+    method: argocd
+  applicationRefs:
+    - namePattern: pochizo
+      images:
+        - alias: pochizo-wp
+          imageName: ghcr.io/daigo-suhara/pochizo-wp:latest
+          commonUpdateSettings:
+            updateStrategy: digest
