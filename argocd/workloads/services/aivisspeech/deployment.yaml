@@ -505,6 +505,15 @@ spec:
         app.kubernetes.io/name: aivisspeech
     spec:
       automountServiceAccountToken: false
+      securityContext:
+        fsGroup: 1000
+      initContainers:
+        - name: fix-models-permissions
+          image: busybox:1.36
+          command: ["sh", "-c", "chown -R 1000:1000 /models && chmod -R u+rwX,g+rwX /models"]
+          volumeMounts:
+            - name: models
+              mountPath: /models
       containers:
         - name: aivisspeech-engine
           image: ghcr.io/aivis-project/aivisspeech-engine:cpu-latest
