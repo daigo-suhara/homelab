@@ -160,7 +160,7 @@ data:
           margin-bottom: 8px;
           display: none;
         }
-        textarea, select {
+        textarea, select, input[type="text"] {
           width: 100%;
           padding: 10px 12px;
           border: 1px solid var(--border);
@@ -172,6 +172,81 @@ data:
         }
         textarea { resize: vertical; min-height: 68px; }
         select { margin-bottom: 8px; }
+        .save-row {
+          display: grid;
+          grid-template-columns: 1fr auto;
+          gap: 8px;
+          margin-bottom: 10px;
+        }
+        .saved-list {
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+          max-height: 220px;
+          overflow-y: auto;
+        }
+        .saved-empty {
+          font-size: 0.84rem;
+          color: var(--muted);
+          padding: 8px 10px;
+          background: #f8f4f0;
+          border: 1px dashed var(--border);
+          border-radius: 8px;
+        }
+        .saved-item {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 10px;
+          padding: 8px 10px;
+          background: #fffdfb;
+          border: 1px solid var(--border);
+          border-radius: 10px;
+        }
+        .saved-left {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          min-width: 0;
+          flex: 1;
+        }
+        .saved-thumb {
+          width: 48px;
+          height: 48px;
+          border: 1px solid var(--border);
+          border-radius: 8px;
+          background: #ffffff;
+          flex-shrink: 0;
+          display: block;
+          cursor: pointer;
+        }
+        .saved-info { min-width: 0; }
+        .saved-name {
+          font-size: 0.9rem;
+          font-weight: 700;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        .saved-meta {
+          font-size: 0.75rem;
+          color: var(--muted);
+        }
+        .saved-actions {
+          display: flex;
+          gap: 6px;
+          flex-shrink: 0;
+        }
+        .btn-sm {
+          padding: 7px 10px;
+          font-size: 0.82rem;
+          border-radius: 8px;
+        }
+        .btn-danger {
+          background: #fdeaea;
+          color: var(--err);
+        }
+        .btn-danger:active:not(:disabled) { background: #f8d2d2; }
         .field-hint {
           font-size: 0.78rem;
           color: var(--muted);
@@ -206,6 +281,20 @@ data:
         </div>
 
         <div id="statusBox" class="status-box">画面に文字や線を描いて「送信」を押してください。</div>
+
+        <section class="section">
+          <div class="section-head">
+            <h2>描画データの保存・呼び出し</h2>
+            <span id="savedCountBadge" class="badge">0件</span>
+          </div>
+          <div class="save-row">
+            <input id="drawingName" type="text" maxlength="40" placeholder="保存名（例: ハート／空欄なら日時）">
+            <button id="saveDrawingBtn" class="btn-voice btn-sm" type="button">保存</button>
+          </div>
+          <div id="savedList" class="saved-list">
+            <div class="saved-empty">保存済みの描画データはまだありません。</div>
+          </div>
+        </section>
 
         <section class="section">
           <div class="section-head">
@@ -254,6 +343,10 @@ data:
           const voiceCharEl    = document.getElementById('voiceCharCount');
           const synthVoiceBtn  = document.getElementById('synthVoiceBtn');
           const clearVoiceBtn  = document.getElementById('clearVoiceBtn');
+          const drawingNameEl  = document.getElementById('drawingName');
+          const saveDrawingBtn = document.getElementById('saveDrawingBtn');
+          const savedListEl    = document.getElementById('savedList');
+          const savedCountEl   = document.getElementById('savedCountBadge');
 
           let config = { xMin: -50.0, xMax: 50.0, yMin: 25.0, yMax: 125.0 };
           let strokes = [];
@@ -276,6 +369,7 @@ data:
             clearBtn.disabled = disabled;
             synthVoiceBtn.disabled = disabled;
             clearVoiceBtn.disabled = disabled;
+            saveDrawingBtn.disabled = disabled;
           }
 
           function updatePointCounter() {
@@ -457,6 +551,191 @@ data:
             setStatus('キャンバスをクリアしました。');
           });
 
+          function loadDrawingOntoCanvas(item) {
+            if (isBusyOp || !item || !Array.isArray(item.strokes)) return;
+            const restored = [];
+            let pts = 0;
+            for (const stroke of item.strokes) {
+              if (!Array.isArray(stroke) || stroke.length === 0) continue;
+              const s = [];
+              for (const pt of stroke) {
+                if (pts >= MAX_POINTS) break;
+                s.push({
+                  x: clamp(Number(pt.x) * canvas.width, 0, canvas.width),
+                  y: clamp(Number(pt.y) * canvas.height, 0, canvas.height)
+                });
+                pts++;
+              }
+              if (s.length > 0) restored.push(s);
+              if (pts >= MAX_POINTS) break;
+            }
+            strokes = restored;
+            currentStroke = null;
+            activePointerId = null;
+            totalPoints = pts;
+            updatePointCounter();
+            redrawCanvas();
+            setStatus(`「${item.name}」をキャンバスへ読み込みました。そのまま「送信」できます。`, 'ok');
+          }
+
+          function renderThumbnail(thumbCanvas, itemStrokes) {
+            const tctx = thumbCanvas.getContext('2d');
+            const w = thumbCanvas.width;
+            const h = thumbCanvas.height;
+            const pad = 4;
+            tctx.clearRect(0, 0, w, h);
+            tctx.fillStyle = '#ffffff';
+            tctx.fillRect(0, 0, w, h);
+            if (!Array.isArray(itemStrokes)) return;
+            tctx.strokeStyle = '#2b2b2b';
+            tctx.fillStyle = '#2b2b2b';
+            tctx.lineWidth = 2;
+            tctx.lineCap = 'round';
+            tctx.lineJoin = 'round';
+            for (const stroke of itemStrokes) {
+              if (!Array.isArray(stroke) || stroke.length === 0) continue;
+              if (stroke.length === 1) {
+                const x = pad + clamp(Number(stroke[0].x), 0, 1) * (w - pad * 2);
+                const y = pad + clamp(Number(stroke[0].y), 0, 1) * (h - pad * 2);
+                tctx.beginPath();
+                tctx.arc(x, y, 1.5, 0, Math.PI * 2);
+                tctx.fill();
+                continue;
+              }
+              tctx.beginPath();
+              for (let i = 0; i < stroke.length; i++) {
+                const x = pad + clamp(Number(stroke[i].x), 0, 1) * (w - pad * 2);
+                const y = pad + clamp(Number(stroke[i].y), 0, 1) * (h - pad * 2);
+                if (i === 0) tctx.moveTo(x, y);
+                else tctx.lineTo(x, y);
+              }
+              tctx.stroke();
+            }
+          }
+
+          function renderSavedDrawings(items) {
+            savedCountEl.textContent = `${items.length}件`;
+            savedListEl.innerHTML = '';
+            if (items.length === 0) {
+              const empty = document.createElement('div');
+              empty.className = 'saved-empty';
+              empty.textContent = '保存済みの描画データはまだありません。';
+              savedListEl.appendChild(empty);
+              return;
+            }
+            for (const item of items) {
+              const row = document.createElement('div');
+              row.className = 'saved-item';
+
+              const left = document.createElement('div');
+              left.className = 'saved-left';
+
+              const thumb = document.createElement('canvas');
+              thumb.className = 'saved-thumb';
+              thumb.width = 96;
+              thumb.height = 96;
+              thumb.title = 'タップしてキャンバスに読込';
+              renderThumbnail(thumb, item.strokes);
+              thumb.addEventListener('click', () => loadDrawingOntoCanvas(item));
+
+              const info = document.createElement('div');
+              info.className = 'saved-info';
+              const nameEl = document.createElement('div');
+              nameEl.className = 'saved-name';
+              nameEl.textContent = item.name || '無題';
+              const metaEl = document.createElement('div');
+              metaEl.className = 'saved-meta';
+              metaEl.textContent = `${item.pointCount || 0}点 ・ ${item.createdAt || ''}`;
+              info.appendChild(nameEl);
+              info.appendChild(metaEl);
+
+              left.appendChild(thumb);
+              left.appendChild(info);
+
+              const actions = document.createElement('div');
+              actions.className = 'saved-actions';
+
+              const loadBtn = document.createElement('button');
+              loadBtn.type = 'button';
+              loadBtn.className = 'btn-clear btn-sm';
+              loadBtn.textContent = '読込';
+              loadBtn.addEventListener('click', () => loadDrawingOntoCanvas(item));
+
+              const delBtn = document.createElement('button');
+              delBtn.type = 'button';
+              delBtn.className = 'btn-danger btn-sm';
+              delBtn.textContent = '削除';
+              delBtn.addEventListener('click', async () => {
+                if (isBusyOp) return;
+                setUiDisabled(true);
+                try {
+                  const res = await fetch(`/drawings/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+                  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                  setStatus(`「${item.name}」を削除しました。`, 'ok');
+                  await loadSavedDrawings();
+                } catch (err) {
+                  setStatus(`削除エラー: ${err.message}`, 'err');
+                } finally {
+                  setUiDisabled(false);
+                }
+              });
+
+              actions.appendChild(loadBtn);
+              actions.appendChild(delBtn);
+              row.appendChild(left);
+              row.appendChild(actions);
+              savedListEl.appendChild(row);
+            }
+          }
+
+          async function loadSavedDrawings() {
+            try {
+              const res = await fetch('/drawings');
+              if (!res.ok) return;
+              const data = await res.json();
+              renderSavedDrawings(Array.isArray(data.drawings) ? data.drawings : []);
+            } catch (_) {}
+          }
+
+          saveDrawingBtn.addEventListener('click', async () => {
+            if (isBusyOp) return;
+            if (totalPoints === 0) {
+              setStatus('保存する描画データがありません。先にキャンバスへ描いてください。', 'warn');
+              return;
+            }
+            const normStrokes = strokes
+              .filter(s => s.length > 0)
+              .map(s => s.map(pt => ({
+                x: Number((pt.x / canvas.width).toFixed(4)),
+                y: Number((pt.y / canvas.height).toFixed(4))
+              })));
+
+            setUiDisabled(true);
+            setStatus('描画データをサーバーへ保存中...');
+            try {
+              const res = await fetch('/drawings', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json; charset=utf-8' },
+                body: JSON.stringify({
+                  name: drawingNameEl.value.trim(),
+                  strokes: normStrokes
+                })
+              });
+              let data = {};
+              try { data = await res.json(); } catch (_) {}
+              if (!res.ok || !data.ok) {
+                throw new Error(data.error || `HTTP ${res.status}`);
+              }
+              drawingNameEl.value = '';
+              setStatus(`「${data.drawing.name}」をサーバーへ保存しました！`, 'ok');
+              await loadSavedDrawings();
+            } catch (err) {
+              setStatus(`保存エラー: ${err.message}`, 'err');
+            } finally {
+              setUiDisabled(false);
+            }
+          });
+
           synthVoiceBtn.addEventListener('click', async () => {
             if (isBusyOp) return;
             const text = voiceTextEl.value.trim();
@@ -580,6 +859,7 @@ data:
               const data = await res.json();
               const stateMap = {
                 idle: 'M5Stack 待機中',
+                ready: 'M5Stack BtnB待ち',
                 drawing: 'M5Stack 描画中',
                 celebrate: '完了演出中',
                 error: 'エラー',
@@ -633,6 +913,7 @@ data:
 
           loadConfig();
           loadSpeakers();
+          loadSavedDrawings();
           refreshStatus();
           setInterval(refreshStatus, 2500);
         })();
