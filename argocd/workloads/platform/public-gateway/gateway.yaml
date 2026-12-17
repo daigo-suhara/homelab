@@ -47,3 +47,14 @@ spec:
         mode: Terminate
         certificateRefs:
           - name: pochizo-com-tls
+    - name: https-maidroid-pochizo-com
+      protocol: HTTPS
+      port: 443
+      hostname: maidroid.pochizo.com
+      allowedRoutes:
+        namespaces:
+          from: All
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: maidroid-pochizo-com-tls

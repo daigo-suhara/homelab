@@ -1,0 +1,641 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: maidroid-web-ui
+  labels:
+    app.kubernetes.io/name: aivisspeech
+data:
+  index.html: |
+    <!DOCTYPE html>
+    <html lang="ja">
+    <head>
+      <meta charset="UTF-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+      <title>Maidroid Handwrite &amp; Voice</title>
+      <style>
+        :root {
+          --bg: #faf5f0;
+          --card: #ffffff;
+          --ink: #2b2b2b;
+          --muted: #6e6660;
+          --accent: #ff5522;
+          --accent-dark: #d94316;
+          --secondary: #3b6ef5;
+          --secondary-dark: #2a56cc;
+          --border: #e5dcd4;
+          --ok: #1f8a4c;
+          --warn: #c77700;
+          --err: #c92a2a;
+        }
+        * { box-sizing: border-box; }
+        body {
+          margin: 0;
+          padding: 16px;
+          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Hiragino Sans", sans-serif;
+          background: var(--bg);
+          color: var(--ink);
+          display: flex;
+          justify-content: center;
+        }
+        .app {
+          width: 100%;
+          max-width: 520px;
+          background: var(--card);
+          border: 1px solid var(--border);
+          border-radius: 16px;
+          padding: 16px;
+          box-shadow: 0 4px 16px rgba(43, 43, 43, 0.06);
+        }
+        header {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 8px;
+          margin-bottom: 12px;
+        }
+        h1 { font-size: 1.15rem; margin: 0; }
+        h2 { font-size: 0.98rem; margin: 0; }
+        .badges { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+        .badge {
+          font-size: 0.76rem;
+          padding: 4px 10px;
+          border-radius: 999px;
+          background: #f1ebe6;
+          color: var(--muted);
+          font-weight: 600;
+          white-space: nowrap;
+        }
+        .badge.idle { background: #e6f5ec; color: var(--ok); }
+        .badge.busy { background: #fff2db; color: var(--warn); }
+        .badge.err  { background: #fdeaea; color: var(--err); }
+        .meta {
+          display: flex;
+          justify-content: space-between;
+          font-size: 0.82rem;
+          color: var(--muted);
+          margin-bottom: 8px;
+        }
+        .canvas-wrap {
+          width: 100%;
+          background: #fffdfb;
+          border: 2px solid var(--border);
+          border-radius: 12px;
+          overflow: hidden;
+        }
+        canvas {
+          display: block;
+          width: 100%;
+          height: auto;
+          touch-action: none;
+          cursor: crosshair;
+          background: #ffffff;
+        }
+        .controls {
+          display: grid;
+          grid-template-columns: 1fr 1.6fr;
+          gap: 10px;
+          margin-top: 12px;
+        }
+        button {
+          appearance: none;
+          border: none;
+          border-radius: 10px;
+          padding: 12px 14px;
+          font-size: 0.96rem;
+          font-weight: 700;
+          cursor: pointer;
+          transition: background 0.15s ease, opacity 0.15s ease;
+        }
+        button:disabled { opacity: 0.5; cursor: not-allowed; }
+        .btn-clear { background: #ece5df; color: var(--ink); }
+        .btn-clear:active:not(:disabled) { background: #dfd5cc; }
+        .btn-send { background: var(--accent); color: #ffffff; }
+        .btn-send:active:not(:disabled) { background: var(--accent-dark); }
+        .btn-voice { background: var(--secondary); color: #ffffff; }
+        .btn-voice:active:not(:disabled) { background: var(--secondary-dark); }
+        .status-box {
+          margin-top: 12px;
+          padding: 10px 12px;
+          border-radius: 10px;
+          background: #f8f4f0;
+          border: 1px solid var(--border);
+          font-size: 0.88rem;
+          line-height: 1.45;
+          min-height: 44px;
+          word-break: break-word;
+        }
+        .status-box.ok   { background: #eef9f2; border-color: #bfe6cd; color: var(--ok); }
+        .status-box.warn { background: #fff8eb; border-color: #f3d79e; color: var(--warn); }
+        .status-box.err  { background: #fef1f1; border-color: #f3c2c2; color: var(--err); }
+        .section {
+          margin-top: 16px;
+          padding-top: 14px;
+          border-top: 1px solid var(--border);
+        }
+        .section-head {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 8px;
+          margin-bottom: 8px;
+        }
+        .voice-current {
+          font-size: 0.84rem;
+          color: var(--muted);
+          background: #f8f4f0;
+          border: 1px solid var(--border);
+          border-radius: 8px;
+          padding: 8px 10px;
+          margin-bottom: 8px;
+          word-break: break-word;
+        }
+        .voice-current.active {
+          background: #eef4ff;
+          border-color: #c5d7ff;
+          color: #1f45a8;
+        }
+        audio {
+          width: 100%;
+          height: 36px;
+          margin-bottom: 8px;
+          display: none;
+        }
+        textarea, select {
+          width: 100%;
+          padding: 10px 12px;
+          border: 1px solid var(--border);
+          border-radius: 10px;
+          font-size: 0.95rem;
+          font-family: inherit;
+          background: #fffdfb;
+          color: var(--ink);
+        }
+        textarea { resize: vertical; min-height: 68px; }
+        select { margin-bottom: 8px; }
+        .field-hint {
+          font-size: 0.78rem;
+          color: var(--muted);
+          margin-top: 4px;
+          display: flex;
+          justify-content: space-between;
+        }
+      </style>
+    </head>
+    <body>
+      <main class="app">
+        <header>
+          <h1>Maidroid 手書き描画 &amp; 音声</h1>
+          <div class="badges">
+            <span id="queueBadge" class="badge" style="display:none;">待ち: 0件</span>
+            <span id="robotBadge" class="badge">接続確認中...</span>
+          </div>
+        </header>
+
+        <div class="meta">
+          <span id="workspaceInfo">領域: 読込中...</span>
+          <span id="pointCount">点数: 0 / 400</span>
+        </div>
+
+        <div class="canvas-wrap">
+          <canvas id="drawCanvas" width="400" height="400"></canvas>
+        </div>
+
+        <div class="controls">
+          <button id="clearBtn" class="btn-clear" type="button">クリア</button>
+          <button id="sendBtn" class="btn-send" type="button">送信（描画開始）</button>
+        </div>
+
+        <div id="statusBox" class="status-box">画面に文字や線を描いて「送信」を押してください。</div>
+
+        <section class="section">
+          <div class="section-head">
+            <h2>完了時カスタム音声 (AivisSpeech)</h2>
+          </div>
+
+          <div id="voiceCurrent" class="voice-current">現在: ランダムボイス（カスタム未設定）</div>
+          <audio id="voicePreview" controls preload="none"></audio>
+
+          <select id="speakerSelect" aria-label="話者選択">
+            <option value="">デフォルト話者を使用</option>
+          </select>
+
+          <textarea id="voiceText" maxlength="120" placeholder="描画完了時にしゃべらせたいメッセージを入力（例: ご主人様、お誕生日おめでとうございます！）"></textarea>
+          <div class="field-hint">
+            <span>新しいメッセージを入力するまで同じ音声を保持します</span>
+            <span id="voiceCharCount">0 / 120</span>
+          </div>
+
+          <div class="controls">
+            <button id="clearVoiceBtn" class="btn-clear" type="button">ランダムに戻す</button>
+            <button id="synthVoiceBtn" class="btn-voice" type="button">音声を合成・保存</button>
+          </div>
+        </section>
+      </main>
+
+      <script>
+        (() => {
+          const MIN_DIST_PX = 5;
+          const MAX_POINTS  = 400;
+          const FEED_RATE   = 100;
+
+          const canvas         = document.getElementById('drawCanvas');
+          const ctx            = canvas.getContext('2d');
+          const clearBtn       = document.getElementById('clearBtn');
+          const sendBtn        = document.getElementById('sendBtn');
+          const statusBox      = document.getElementById('statusBox');
+          const pointCountEl   = document.getElementById('pointCount');
+          const workspaceEl    = document.getElementById('workspaceInfo');
+          const robotBadgeEl   = document.getElementById('robotBadge');
+          const queueBadgeEl   = document.getElementById('queueBadge');
+          const voiceCurrentEl = document.getElementById('voiceCurrent');
+          const voicePreviewEl = document.getElementById('voicePreview');
+          const speakerSelect  = document.getElementById('speakerSelect');
+          const voiceTextEl    = document.getElementById('voiceText');
+          const voiceCharEl    = document.getElementById('voiceCharCount');
+          const synthVoiceBtn  = document.getElementById('synthVoiceBtn');
+          const clearVoiceBtn  = document.getElementById('clearVoiceBtn');
+
+          let config = { xMin: -50.0, xMax: 50.0, yMin: 25.0, yMax: 125.0 };
+          let strokes = [];
+          let currentStroke = null;
+          let totalPoints = 0;
+          let activePointerId = null;
+          let isBusyOp = false;
+          let savedVoiceText = '';
+          let hasCustomVoice = false;
+          let lastVoiceVersion = -1;
+
+          function setStatus(message, type = '') {
+            statusBox.textContent = message;
+            statusBox.className = 'status-box' + (type ? ' ' + type : '');
+          }
+
+          function setUiDisabled(disabled) {
+            isBusyOp = disabled;
+            sendBtn.disabled = disabled;
+            clearBtn.disabled = disabled;
+            synthVoiceBtn.disabled = disabled;
+            clearVoiceBtn.disabled = disabled;
+          }
+
+          function updatePointCounter() {
+            pointCountEl.textContent = `点数: ${totalPoints} / ${MAX_POINTS}`;
+          }
+
+          function updateVoiceCharCounter() {
+            voiceCharEl.textContent = `${voiceTextEl.value.length} / 120`;
+          }
+          voiceTextEl.addEventListener('input', updateVoiceCharCounter);
+
+          function setupCanvasSize() {
+            const rangeX = Math.max(1, config.xMax - config.xMin);
+            const rangeY = Math.max(1, config.yMax - config.yMin);
+            const baseW  = 400;
+            const baseH  = Math.round(baseW * (rangeY / rangeX));
+            canvas.width  = baseW;
+            canvas.height = baseH;
+            redrawCanvas();
+          }
+
+          function drawGuideGrid() {
+            const w = canvas.width;
+            const h = canvas.height;
+            ctx.save();
+            ctx.strokeStyle = '#f0e9e2';
+            ctx.lineWidth = 1;
+            for (let i = 1; i < 4; i++) {
+              const x = (w * i) / 4;
+              const y = (h * i) / 4;
+              ctx.beginPath();
+              ctx.moveTo(x, 0); ctx.lineTo(x, h);
+              ctx.moveTo(0, y); ctx.lineTo(w, y);
+              ctx.stroke();
+            }
+            ctx.restore();
+          }
+
+          function redrawCanvas() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            drawGuideGrid();
+            ctx.save();
+            ctx.strokeStyle = '#2b2b2b';
+            ctx.fillStyle   = '#2b2b2b';
+            ctx.lineWidth   = 3;
+            ctx.lineCap     = 'round';
+            ctx.lineJoin    = 'round';
+            for (const stroke of strokes) {
+              if (stroke.length === 0) continue;
+              if (stroke.length === 1) {
+                ctx.beginPath();
+                ctx.arc(stroke[0].x, stroke[0].y, 2, 0, Math.PI * 2);
+                ctx.fill();
+                continue;
+              }
+              ctx.beginPath();
+              ctx.moveTo(stroke[0].x, stroke[0].y);
+              for (let i = 1; i < stroke.length; i++) {
+                ctx.lineTo(stroke[i].x, stroke[i].y);
+              }
+              ctx.stroke();
+            }
+            ctx.restore();
+          }
+
+          function getCanvasPoint(ev) {
+            const rect = canvas.getBoundingClientRect();
+            const x = ((ev.clientX - rect.left) / rect.width) * canvas.width;
+            const y = ((ev.clientY - rect.top) / rect.height) * canvas.height;
+            return {
+              x: Math.max(0, Math.min(canvas.width, x)),
+              y: Math.max(0, Math.min(canvas.height, y))
+            };
+          }
+
+          function onPointerDown(ev) {
+            if (isBusyOp || activePointerId !== null) return;
+            if (totalPoints >= MAX_POINTS) {
+              setStatus(`点数上限（${MAX_POINTS}点）に達しています。このまま送信するかクリアしてください。`, 'warn');
+              return;
+            }
+            ev.preventDefault();
+            activePointerId = ev.pointerId;
+            canvas.setPointerCapture(ev.pointerId);
+            const pt = getCanvasPoint(ev);
+            currentStroke = [pt];
+            strokes.push(currentStroke);
+            totalPoints++;
+            updatePointCounter();
+            redrawCanvas();
+          }
+
+          function onPointerMove(ev) {
+            if (ev.pointerId !== activePointerId || !currentStroke) return;
+            ev.preventDefault();
+            if (totalPoints >= MAX_POINTS) return;
+            const pt = getCanvasPoint(ev);
+            const last = currentStroke[currentStroke.length - 1];
+            if (Math.hypot(pt.x - last.x, pt.y - last.y) < MIN_DIST_PX) return;
+            currentStroke.push(pt);
+            totalPoints++;
+            updatePointCounter();
+            redrawCanvas();
+            if (totalPoints >= MAX_POINTS) {
+              setStatus(`点数上限（${MAX_POINTS}点）に達しました。送信ボタンを押して描画できます。`, 'warn');
+            }
+          }
+
+          function endStroke(ev) {
+            if (ev.pointerId !== activePointerId) return;
+            if (canvas.hasPointerCapture(ev.pointerId)) {
+              canvas.releasePointerCapture(ev.pointerId);
+            }
+            activePointerId = null;
+            currentStroke = null;
+          }
+
+          canvas.addEventListener('pointerdown', onPointerDown);
+          canvas.addEventListener('pointermove', onPointerMove);
+          canvas.addEventListener('pointerup', endStroke);
+          canvas.addEventListener('pointercancel', endStroke);
+
+          function clamp(val, min, max) { return Math.max(min, Math.min(max, val)); }
+
+          function canvasToRobot(pt) {
+            const rx = config.xMin + (pt.x / canvas.width) * (config.xMax - config.xMin);
+            const ry = config.yMax - (pt.y / canvas.height) * (config.yMax - config.yMin);
+            return {
+              x: clamp(rx, config.xMin, config.xMax),
+              y: clamp(ry, config.yMin, config.yMax)
+            };
+          }
+
+          function generateGCode() {
+            const lines = ['M5'];
+            for (const stroke of strokes) {
+              if (stroke.length === 0) continue;
+              const p0 = canvasToRobot(stroke[0]);
+              lines.push(`G0 X${p0.x.toFixed(2)} Y${p0.y.toFixed(2)}`);
+              lines.push('M3');
+              for (let i = 1; i < stroke.length; i++) {
+                const p = canvasToRobot(stroke[i]);
+                lines.push(`G1 X${p.x.toFixed(2)} Y${p.y.toFixed(2)} F${FEED_RATE}`);
+              }
+              lines.push('M5');
+            }
+            lines.push('G28');
+            return lines.join('\n') + '\n';
+          }
+
+          async function synthesizeVoice(text) {
+            const payload = { text };
+            if (speakerSelect.value) {
+              payload.speaker = Number(speakerSelect.value);
+            }
+            const res = await fetch('/voice', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json; charset=utf-8' },
+              body: JSON.stringify(payload)
+            });
+            let data = {};
+            try { data = await res.json(); } catch (_) {}
+            if (!res.ok || !data.ok) {
+              throw new Error(data.error || `HTTP ${res.status}`);
+            }
+            savedVoiceText = data.text || text;
+            hasCustomVoice = true;
+            return data;
+          }
+
+          clearBtn.addEventListener('click', () => {
+            if (isBusyOp) return;
+            strokes = [];
+            currentStroke = null;
+            totalPoints = 0;
+            activePointerId = null;
+            updatePointCounter();
+            redrawCanvas();
+            setStatus('キャンバスをクリアしました。');
+          });
+
+          synthVoiceBtn.addEventListener('click', async () => {
+            if (isBusyOp) return;
+            const text = voiceTextEl.value.trim();
+            if (!text) {
+              setStatus('合成するメッセージを入力してください。', 'warn');
+              return;
+            }
+            setUiDisabled(true);
+            setStatus('AivisSpeech で音声合成中... (数秒かかります)');
+            try {
+              const data = await synthesizeVoice(text);
+              const kb = Math.round((data.bytes || 0) / 1024);
+              setStatus(`カスタム音声を保存しました！ (${kb} KB) 次回の描画完了時に再生されます。`, 'ok');
+            } catch (err) {
+              setStatus(`音声合成エラー: ${err.message}`, 'err');
+            } finally {
+              setUiDisabled(false);
+              refreshStatus();
+            }
+          });
+
+          clearVoiceBtn.addEventListener('click', async () => {
+            if (isBusyOp) return;
+            setUiDisabled(true);
+            setStatus('カスタム音声を解除しています...');
+            try {
+              const res = await fetch('/voice/clear', { method: 'POST' });
+              let data = {};
+              try { data = await res.json(); } catch (_) {}
+              if (!res.ok || !data.ok) {
+                throw new Error(data.error || `HTTP ${res.status}`);
+              }
+              savedVoiceText = '';
+              hasCustomVoice = false;
+              voiceTextEl.value = '';
+              updateVoiceCharCounter();
+              setStatus('カスタム音声を解除しました。描画完了時は通常のランダムボイスが流れます。', 'ok');
+            } catch (err) {
+              setStatus(`解除エラー: ${err.message}`, 'err');
+            } finally {
+              setUiDisabled(false);
+              refreshStatus();
+            }
+          });
+
+          sendBtn.addEventListener('click', async () => {
+            if (isBusyOp) return;
+            if (totalPoints === 0) {
+              setStatus('描画データがありません。先にキャンバスへ描いてください。', 'warn');
+              return;
+            }
+            const gcode = generateGCode();
+            const lineCount = gcode.trim().split('\n').length;
+            const msg = voiceTextEl.value.trim();
+
+            setUiDisabled(true);
+            try {
+              if (msg.length > 0 && (!hasCustomVoice || msg !== savedVoiceText)) {
+                setStatus('AivisSpeech でカスタム音声を合成しています...');
+                await synthesizeVoice(msg);
+              }
+              setStatus(`描画ジョブを送信中... (${totalPoints}点 / ${lineCount}行)`);
+              const res = await fetch('/draw', {
+                method: 'POST',
+                headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+                body: gcode
+              });
+              const bodyText = await res.text();
+              if (res.ok) {
+                const voiceNote = hasCustomVoice ? '（完了時: カスタム音声）' : '（完了時: ランダムボイス）';
+                setStatus(`描画ジョブを登録しました！M5Stack が自動で描画を開始します。${voiceNote}`, 'ok');
+              } else {
+                setStatus(`送信エラー (${res.status}): ${bodyText || res.statusText}`, 'err');
+              }
+            } catch (err) {
+              setStatus(`エラー: ${err.message}`, 'err');
+            } finally {
+              setUiDisabled(false);
+              refreshStatus();
+            }
+          });
+
+          async function loadConfig() {
+            try {
+              const res = await fetch('/config');
+              if (!res.ok) throw new Error(`HTTP ${res.status}`);
+              const data = await res.json();
+              if (typeof data.xMin === 'number' && typeof data.xMax === 'number' &&
+                  typeof data.yMin === 'number' && typeof data.yMax === 'number') {
+                config = data;
+              }
+              workspaceEl.textContent = `領域: X[${config.xMin}..${config.xMax}] Y[${config.yMin}..${config.yMax}] mm`;
+            } catch (_) {
+              workspaceEl.textContent = `領域(既定): X[${config.xMin}..${config.xMax}] Y[${config.yMin}..${config.yMax}] mm`;
+            }
+            setupCanvasSize();
+          }
+
+          async function loadSpeakers() {
+            try {
+              const res = await fetch('/speakers');
+              if (!res.ok) return;
+              const speakers = await res.json();
+              if (!Array.isArray(speakers) || speakers.length === 0) return;
+              speakerSelect.innerHTML = '';
+              for (const sp of speakers) {
+                for (const st of (sp.styles || [])) {
+                  const opt = document.createElement('option');
+                  opt.value = String(st.id);
+                  opt.textContent = `${sp.name} (${st.name})`;
+                  speakerSelect.appendChild(opt);
+                }
+              }
+            } catch (_) {}
+          }
+
+          async function refreshStatus() {
+            try {
+              const res = await fetch('/status');
+              if (!res.ok) throw new Error(`HTTP ${res.status}`);
+              const data = await res.json();
+              const stateMap = {
+                idle: 'M5Stack 待機中',
+                drawing: 'M5Stack 描画中',
+                celebrate: '完了演出中',
+                error: 'エラー',
+                calibration: 'キャリブレーション中',
+                offline: 'M5Stack オフライン'
+              };
+              const st = data.online ? (data.state || 'idle') : 'offline';
+              robotBadgeEl.textContent = stateMap[st] || st;
+              if (st === 'idle') {
+                robotBadgeEl.className = 'badge idle';
+              } else if (st === 'offline' || st === 'error') {
+                robotBadgeEl.className = 'badge err';
+              } else {
+                robotBadgeEl.className = 'badge busy';
+              }
+
+              const qLen = Number(data.queueLength || 0);
+              if (qLen > 0) {
+                queueBadgeEl.style.display = 'inline-block';
+                queueBadgeEl.textContent = `待ち: ${qLen}件`;
+                queueBadgeEl.className = 'badge busy';
+              } else {
+                queueBadgeEl.style.display = 'none';
+              }
+
+              hasCustomVoice = Boolean(data.hasCustomVoice);
+              savedVoiceText = data.customVoiceText || '';
+              const ver = Number(data.customVoiceVersion || 0);
+              if (hasCustomVoice) {
+                const kb = Math.round((data.customVoiceBytes || 0) / 1024);
+                const preview = savedVoiceText ? `「${savedVoiceText}」` : '(カスタムWAV)';
+                voiceCurrentEl.textContent = `設定中: ${preview} (${kb} KB)`;
+                voiceCurrentEl.className = 'voice-current active';
+                if (ver !== lastVoiceVersion) {
+                  voicePreviewEl.src = `/latest.wav?v=${ver}`;
+                  voicePreviewEl.style.display = 'block';
+                  lastVoiceVersion = ver;
+                }
+              } else {
+                voiceCurrentEl.textContent = '現在: ランダムボイス（カスタム未設定）';
+                voiceCurrentEl.className = 'voice-current';
+                voicePreviewEl.style.display = 'none';
+                voicePreviewEl.removeAttribute('src');
+                lastVoiceVersion = ver;
+              }
+            } catch (_) {
+              robotBadgeEl.textContent = 'サーバー接続エラー';
+              robotBadgeEl.className = 'badge err';
+            }
+          }
+
+          loadConfig();
+          loadSpeakers();
+          refreshStatus();
+          setInterval(refreshStatus, 2500);
+        })();
+      </script>
+    </body>
+    </html>

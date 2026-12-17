@@ -30,6 +30,17 @@ spec:
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
+  name: maidroid-pochizo-com
+spec:
+  secretName: maidroid-pochizo-com-tls
+  dnsNames: [maidroid.pochizo.com]
+  issuerRef:
+    name: letsencrypt-production
+    kind: Issuer
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
   name: daigo-suhara-com
 spec:
   secretName: daigo-suhara-com-tls

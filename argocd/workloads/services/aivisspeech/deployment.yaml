@@ -1,0 +1,599 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: aivisspeech-models
+  labels:
+    app.kubernetes.io/name: aivisspeech
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: cephfs
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: aivisspeech-wavs
+  labels:
+    app.kubernetes.io/name: aivisspeech
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: cephfs
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tts-bridge-script
+  labels:
+    app.kubernetes.io/name: aivisspeech
+data:
+  tts_bridge.py: |
+    #!/usr/bin/env python3
+    """Maidroid Web UI + Job Queue + AivisSpeech Engine bridge server."""
+
+    from collections import deque
+    import json
+    import os
+    import threading
+    import time
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from pathlib import Path
+
+    ENGINE_URL = os.environ.get("ENGINE_URL", "http://127.0.0.1:10101").rstrip("/")
+    WAV_DIR = Path(os.environ.get("WAV_DIR", "/data/wavs"))
+    WEB_INDEX_PATH = Path(os.environ.get("WEB_INDEX_PATH", "/app/index.html"))
+    DEFAULT_SPEAKER_ID = int(os.environ.get("DEFAULT_SPEAKER_ID", "888753760"))
+    API_TOKEN = os.environ.get("API_TOKEN", "").strip()
+    PORT = int(os.environ.get("PORT", "8080"))
+    MAX_TEXT_CHARS = int(os.environ.get("MAX_TEXT_CHARS", "120"))
+    MAX_GCODE_BYTES = int(os.environ.get("MAX_GCODE_BYTES", "32768"))
+    MAX_QUEUE_JOBS = int(os.environ.get("MAX_QUEUE_JOBS", "10"))
+    MAX_HISTORY = int(os.environ.get("MAX_HISTORY", "50"))
+    ROBOT_OFFLINE_SEC = float(os.environ.get("ROBOT_OFFLINE_SEC", "12.0"))
+    OUTPUT_SAMPLE_RATE = 16000
+
+    _cached_speaker_id = None
+    _speaker_lock = threading.Lock()
+    _state_lock = threading.Lock()
+
+    _voice_version = 0
+    _has_custom_voice = False
+    _custom_voice_text = ""
+
+    _robot_state = "offline"
+    _robot_last_seen = 0.0
+    _workspace = {"xMin": -50.0, "xMax": 50.0, "yMin": 25.0, "yMax": 125.0}
+    _job_queue: deque[tuple[int, str]] = deque()
+    _next_job_id = 1
+
+
+    def load_persisted_state() -> None:
+        global _voice_version, _has_custom_voice, _custom_voice_text
+        WAV_DIR.mkdir(parents=True, exist_ok=True)
+        state_path = WAV_DIR / "state.json"
+        latest_path = WAV_DIR / "latest.wav"
+        if state_path.exists():
+            try:
+                data = json.loads(state_path.read_text(encoding="utf-8"))
+                _voice_version = int(data.get("voice_version", 0))
+                _custom_voice_text = str(data.get("custom_voice_text", ""))
+                _has_custom_voice = bool(data.get("has_custom_voice", False)) and latest_path.exists()
+            except Exception as exc:
+                print(f"[Server] Failed to load state.json: {exc}")
+        elif latest_path.exists():
+            _voice_version = 1
+            _has_custom_voice = True
+
+
+    def save_persisted_state() -> None:
+        WAV_DIR.mkdir(parents=True, exist_ok=True)
+        state_path = WAV_DIR / "state.json"
+        tmp_path = WAV_DIR / "state.json.tmp"
+        payload = {
+            "voice_version": _voice_version,
+            "has_custom_voice": _has_custom_voice,
+            "custom_voice_text": _custom_voice_text,
+        }
+        tmp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp_path, state_path)
+
+
+    def engine_request(method: str, path: str, body: bytes | None = None,
+                       headers: dict[str, str] | None = None, timeout: int = 60) -> bytes:
+        req = urllib.request.Request(
+            f"{ENGINE_URL}{path}",
+            data=body,
+            headers=headers or {},
+            method=method,
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read()
+
+
+    def resolve_fallback_speaker_id() -> int:
+        global _cached_speaker_id
+        with _speaker_lock:
+            if _cached_speaker_id is not None:
+                return _cached_speaker_id
+            raw = engine_request("GET", "/speakers", timeout=15)
+            speakers = json.loads(raw.decode("utf-8"))
+            for sp in speakers:
+                styles = sp.get("styles") or []
+                if styles:
+                    _cached_speaker_id = int(styles[0]["id"])
+                    return _cached_speaker_id
+            raise RuntimeError("No speakers available in AivisSpeech Engine")
+
+
+    def synthesize_wav(text: str, speaker_id: int, speed: float = 1.05,
+                       pitch: float = 0.0, intonation: float = 1.1) -> tuple[bytes, int]:
+        def run_with_speaker(sid: int) -> bytes:
+            q_params = urllib.parse.urlencode({"text": text, "speaker": sid})
+            query_bytes = engine_request("POST", f"/audio_query?{q_params}", body=b"", timeout=30)
+            query = json.loads(query_bytes.decode("utf-8"))
+            query["speedScale"] = speed
+            query["pitchScale"] = pitch
+            query["intonationScale"] = intonation
+            query["outputSamplingRate"] = OUTPUT_SAMPLE_RATE
+            query["outputStereo"] = False
+
+            s_params = urllib.parse.urlencode({"speaker": sid})
+            return engine_request(
+                "POST",
+                f"/synthesis?{s_params}",
+                body=json.dumps(query).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                timeout=90,
+            )
+
+        try:
+            return run_with_speaker(speaker_id), speaker_id
+        except urllib.error.HTTPError as exc:
+            if exc.code in (400, 404, 422):
+                fallback_id = resolve_fallback_speaker_id()
+                if fallback_id != speaker_id:
+                    print(f"[TTS] Speaker {speaker_id} unavailable (HTTP {exc.code}), falling back to {fallback_id}")
+                    return run_with_speaker(fallback_id), fallback_id
+            raise
+
+
+    def save_wav_and_update_state(wav_bytes: bytes, text: str) -> int:
+        global _voice_version, _has_custom_voice, _custom_voice_text
+        WAV_DIR.mkdir(parents=True, exist_ok=True)
+        clean_text = " ".join(text.splitlines()).strip()
+        with _state_lock:
+            latest_path = WAV_DIR / "latest.wav"
+            tmp_path = WAV_DIR / "latest.wav.tmp"
+            tmp_path.write_bytes(wav_bytes)
+            os.replace(tmp_path, latest_path)
+
+            if MAX_HISTORY > 0:
+                ts = time.strftime("%Y%m%d_%H%M%S")
+                hist_path = WAV_DIR / f"voice_{ts}.wav"
+                hist_path.write_bytes(wav_bytes)
+                history_files = sorted(WAV_DIR.glob("voice_*.wav"))
+                for old in history_files[:-MAX_HISTORY]:
+                    try:
+                        old.unlink()
+                    except OSError:
+                        pass
+
+            _voice_version += 1
+            _has_custom_voice = True
+            _custom_voice_text = clean_text
+            save_persisted_state()
+            return _voice_version
+
+
+    def clear_wav_and_update_state() -> int:
+        global _voice_version, _has_custom_voice, _custom_voice_text
+        with _state_lock:
+            latest_path = WAV_DIR / "latest.wav"
+            if latest_path.exists():
+                try:
+                    latest_path.unlink()
+                except OSError:
+                    pass
+            _voice_version += 1
+            _has_custom_voice = False
+            _custom_voice_text = ""
+            save_persisted_state()
+            return _voice_version
+
+
+    class MaidroidHandler(BaseHTTPRequestHandler):
+        def _send_json(self, status: int, payload: dict) -> None:
+            data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _send_text(self, status: int, text: str) -> None:
+            data = text.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _check_auth(self) -> bool:
+            if not API_TOKEN:
+                return True
+            auth = self.headers.get("Authorization", "")
+            return auth == f"Bearer {API_TOKEN}"
+
+        def _read_body(self, max_bytes: int) -> bytes | None:
+            try:
+                content_length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                return None
+            if content_length < 0 or content_length > max_bytes:
+                return None
+            return self.rfile.read(content_length) if content_length > 0 else b""
+
+        def _parse_voice_request(self, raw_body: bytes) -> tuple[str, int, float, float, float]:
+            content_type = self.headers.get("Content-Type", "")
+            text = ""
+            speaker_id = DEFAULT_SPEAKER_ID
+            speed = 1.05
+            pitch = 0.0
+            intonation = 1.1
+
+            if "application/json" in content_type:
+                payload = json.loads(raw_body.decode("utf-8"))
+                text = str(payload.get("text", "")).strip()
+                if payload.get("speaker") not in (None, "", 0):
+                    speaker_id = int(payload["speaker"])
+                if "speed" in payload:
+                    speed = float(payload["speed"])
+                if "pitch" in payload:
+                    pitch = float(payload["pitch"])
+                if "intonation" in payload:
+                    intonation = float(payload["intonation"])
+            else:
+                text = raw_body.decode("utf-8").strip()
+
+            return text, speaker_id, speed, pitch, intonation
+
+        def do_GET(self) -> None:
+            path = urllib.parse.urlsplit(self.path).path
+
+            if path == "/":
+                if WEB_INDEX_PATH.exists():
+                    data = WEB_INDEX_PATH.read_bytes()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                else:
+                    self._send_text(200, "Maidroid TTS Server is running (index.html not mounted).")
+                return
+
+            if path == "/health":
+                self._send_json(200, {"ok": True})
+                return
+
+            if path == "/config":
+                with _state_lock:
+                    ws = dict(_workspace)
+                self._send_json(200, ws)
+                return
+
+            if path == "/status":
+                latest_path = WAV_DIR / "latest.wav"
+                now = time.monotonic()
+                with _state_lock:
+                    online = (_robot_last_seen > 0.0) and ((now - _robot_last_seen) <= ROBOT_OFFLINE_SEC)
+                    state = _robot_state if online else "offline"
+                    has_custom = _has_custom_voice and latest_path.exists()
+                    custom_bytes = latest_path.stat().st_size if has_custom else 0
+                    payload = {
+                        "online": online,
+                        "state": state,
+                        "busy": (state != "idle"),
+                        "queueLength": len(_job_queue),
+                        "hasCustomVoice": has_custom,
+                        "customVoiceBytes": custom_bytes,
+                        "customVoiceText": _custom_voice_text if has_custom else "",
+                        "customVoiceVersion": _voice_version,
+                    }
+                self._send_json(200, payload)
+                return
+
+            if path == "/speakers":
+                try:
+                    raw = engine_request("GET", "/speakers", timeout=15)
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                except Exception as exc:
+                    self._send_json(502, {"error": f"engine error: {exc}"})
+                return
+
+            if path == "/latest.wav":
+                latest_path = WAV_DIR / "latest.wav"
+                if not latest_path.exists():
+                    self._send_json(404, {"error": "no synthesized wav yet"})
+                    return
+                data = latest_path.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
+                return
+
+            self._send_json(404, {"error": "not found"})
+
+        def do_DELETE(self) -> None:
+            path = urllib.parse.urlsplit(self.path).path
+            if path == "/voice":
+                ver = clear_wav_and_update_state()
+                print(f"[TTS] Custom voice cleared (v={ver})")
+                self._send_json(200, {"ok": True, "version": ver})
+                return
+            self._send_json(404, {"error": "not found"})
+
+        def do_POST(self) -> None:
+            path = urllib.parse.urlsplit(self.path).path
+
+            if path == "/voice/clear":
+                ver = clear_wav_and_update_state()
+                print(f"[TTS] Custom voice cleared (v={ver})")
+                self._send_json(200, {"ok": True, "version": ver})
+                return
+
+            if path in ("/voice", "/synthesize"):
+                if path == "/synthesize" and not self._check_auth():
+                    self._send_json(401, {"error": "unauthorized"})
+                    return
+
+                raw_body = self._read_body(4096)
+                if raw_body is None or len(raw_body) == 0:
+                    self._send_json(400, {"ok": False, "error": "invalid body size"})
+                    return
+
+                try:
+                    text, speaker_id, speed, pitch, intonation = self._parse_voice_request(raw_body)
+                except Exception as exc:
+                    self._send_json(400, {"ok": False, "error": f"invalid request payload: {exc}"})
+                    return
+
+                if not text:
+                    self._send_json(400, {"ok": False, "error": "メッセージを入力してください"})
+                    return
+                if len(text) > MAX_TEXT_CHARS:
+                    self._send_json(400, {"ok": False, "error": f"メッセージが長すぎます (上限 {MAX_TEXT_CHARS} 文字)"})
+                    return
+
+                try:
+                    t0 = time.monotonic()
+                    wav_bytes, used_speaker = synthesize_wav(text, speaker_id, speed, pitch, intonation)
+                    ver = save_wav_and_update_state(wav_bytes, text)
+                    elapsed_ms = int((time.monotonic() - t0) * 1000)
+                    print(f"[TTS] Synthesized '{text}' (speaker={used_speaker}, {len(wav_bytes)} bytes, v={ver}, {elapsed_ms}ms)")
+                except Exception as exc:
+                    print(f"[TTS] Synthesis failed: {exc}")
+                    self._send_json(502, {"ok": False, "error": f"音声合成エラー: {exc}"})
+                    return
+
+                if path == "/synthesize":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "audio/wav")
+                    self.send_header("Content-Length", str(len(wav_bytes)))
+                    self.send_header("X-Speaker-Id", str(used_speaker))
+                    self.send_header("X-Voice-Version", str(ver))
+                    self.end_headers()
+                    self.wfile.write(wav_bytes)
+                else:
+                    self._send_json(200, {
+                        "ok": True,
+                        "bytes": len(wav_bytes),
+                        "text": text,
+                        "speaker": used_speaker,
+                        "version": ver,
+                    })
+                return
+
+            if path == "/draw":
+                global _next_job_id
+                raw_body = self._read_body(MAX_GCODE_BYTES)
+                if raw_body is None or len(raw_body) == 0:
+                    self._send_text(400, "Empty or too large G-code payload")
+                    return
+                gcode = raw_body.decode("utf-8", errors="ignore").strip()
+                if not gcode:
+                    self._send_text(400, "Empty G-code payload")
+                    return
+
+                with _state_lock:
+                    if len(_job_queue) >= MAX_QUEUE_JOBS:
+                        self._send_text(409, "Draw queue is full")
+                        return
+                    job_id = _next_job_id
+                    _next_job_id += 1
+                    _job_queue.append((job_id, gcode + "\n"))
+                    q_len = len(_job_queue)
+
+                print(f"[Draw] Enqueued job #{job_id} ({len(gcode)} bytes, queue={q_len})")
+                self._send_text(200, f"OK (job #{job_id})")
+                return
+
+            if path == "/api/robot/poll":
+                if not self._check_auth():
+                    self._send_text(401, "unauthorized")
+                    return
+
+                global _robot_state, _robot_last_seen
+                raw_body = self._read_body(2048) or b""
+                params = urllib.parse.parse_qs(raw_body.decode("utf-8", errors="ignore"))
+                state = (params.get("state", ["idle"])[0] or "idle").strip()
+
+                with _state_lock:
+                    _robot_state = state
+                    _robot_last_seen = time.monotonic()
+                    for key in ("xMin", "xMax", "yMin", "yMax"):
+                        if key in params and params[key]:
+                            try:
+                                _workspace[key] = float(params[key][0])
+                            except ValueError:
+                                pass
+
+                    job_id = 0
+                    gcode = ""
+                    if state == "idle" and _job_queue:
+                        job_id, gcode = _job_queue.popleft()
+                        print(f"[Poll] Dispatched job #{job_id} to robot ({len(gcode)} bytes)")
+
+                    has_custom = _has_custom_voice and (WAV_DIR / "latest.wav").exists()
+                    lines = [
+                        f"voice_version={_voice_version}",
+                        f"has_custom_voice={1 if has_custom else 0}",
+                        f"custom_voice_text={_custom_voice_text if has_custom else ''}",
+                        f"has_job={1 if job_id > 0 else 0}",
+                        f"job_id={job_id}",
+                    ]
+                    resp_text = "\n".join(lines) + "\n"
+                    if job_id > 0:
+                        resp_text += "---GCODE---\n" + gcode
+
+                self._send_text(200, resp_text)
+                return
+
+            self._send_json(404, {"error": "not found"})
+
+
+    def main() -> None:
+        load_persisted_state()
+        server = ThreadingHTTPServer(("0.0.0.0", PORT), MaidroidHandler)
+        print(f"[Server] Maidroid Web+TTS server listening on :{PORT} -> {ENGINE_URL} (wavs: {WAV_DIR})")
+        server.serve_forever()
+
+
+    if __name__ == "__main__":
+        main()
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aivisspeech
+  labels:
+    app.kubernetes.io/name: aivisspeech
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: aivisspeech
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: aivisspeech
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: aivisspeech-engine
+          image: ghcr.io/aivis-project/aivisspeech-engine:cpu-latest
+          ports:
+            - name: engine
+              containerPort: 10101
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+            limits:
+              memory: 4Gi
+          readinessProbe:
+            httpGet:
+              path: /version
+              port: engine
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /version
+              port: engine
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            timeoutSeconds: 5
+          volumeMounts:
+            - name: models
+              mountPath: /home/user/.local/share/AivisSpeech-Engine-Dev
+        - name: tts-bridge
+          image: python:3.12-slim
+          command: ["python3", "-u", "/app/tts_bridge.py"]
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: ENGINE_URL
+              value: "http://127.0.0.1:10101"
+            - name: WAV_DIR
+              value: "/data/wavs"
+            - name: WEB_INDEX_PATH
+              value: "/app/index.html"
+            - name: DEFAULT_SPEAKER_ID
+              value: "888753760"
+            - name: PORT
+              value: "8080"
+            - name: MAX_HISTORY
+              value: "50"
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 3
+          volumeMounts:
+            - name: bridge-script
+              mountPath: /app/tts_bridge.py
+              subPath: tts_bridge.py
+              readOnly: true
+            - name: web-ui
+              mountPath: /app/index.html
+              subPath: index.html
+              readOnly: true
+            - name: wavs
+              mountPath: /data/wavs
+      volumes:
+        - name: models
+          persistentVolumeClaim:
+            claimName: aivisspeech-models
+        - name: wavs
+          persistentVolumeClaim:
+            claimName: aivisspeech-wavs
+        - name: bridge-script
+          configMap:
+            name: tts-bridge-script
+        - name: web-ui
+          configMap:
+            name: maidroid-web-ui
