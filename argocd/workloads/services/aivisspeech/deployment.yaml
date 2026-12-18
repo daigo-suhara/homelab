@@ -67,12 +67,9 @@ data:
     _voice_version = 0
     _has_custom_voice = False
     _custom_voice_text = ""
+    _draw_version = 0
 
-    _robot_state = "offline"
-    _robot_last_seen = 0.0
     _workspace = {"xMin": -50.0, "xMax": 50.0, "yMin": 25.0, "yMax": 125.0}
-    _job_queue: deque[tuple[int, str]] = deque()
-    _next_job_id = 1
     _saved_drawings: list[dict] = []
 
 
@@ -101,21 +98,26 @@ data:
 
 
     def load_persisted_state() -> None:
-        global _voice_version, _has_custom_voice, _custom_voice_text
+        global _voice_version, _has_custom_voice, _custom_voice_text, _draw_version
         WAV_DIR.mkdir(parents=True, exist_ok=True)
         state_path = WAV_DIR / "state.json"
         latest_path = WAV_DIR / "latest.wav"
+        latest_gcode_path = WAV_DIR / "latest.gcode"
         if state_path.exists():
             try:
                 data = json.loads(state_path.read_text(encoding="utf-8"))
                 _voice_version = int(data.get("voice_version", 0))
                 _custom_voice_text = str(data.get("custom_voice_text", ""))
                 _has_custom_voice = bool(data.get("has_custom_voice", False)) and latest_path.exists()
+                _draw_version = int(data.get("draw_version", 1 if latest_gcode_path.exists() else 0))
             except Exception as exc:
                 print(f"[Server] Failed to load state.json: {exc}")
-        elif latest_path.exists():
-            _voice_version = 1
-            _has_custom_voice = True
+        else:
+            if latest_path.exists():
+                _voice_version = 1
+                _has_custom_voice = True
+            if latest_gcode_path.exists():
+                _draw_version = 1
 
 
     def save_persisted_state() -> None:
@@ -126,9 +128,23 @@ data:
             "voice_version": _voice_version,
             "has_custom_voice": _has_custom_voice,
             "custom_voice_text": _custom_voice_text,
+            "draw_version": _draw_version,
         }
         tmp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp_path, state_path)
+
+
+    def save_latest_gcode(gcode: str) -> int:
+        global _draw_version
+        WAV_DIR.mkdir(parents=True, exist_ok=True)
+        with _state_lock:
+            gcode_path = WAV_DIR / "latest.gcode"
+            tmp_path = WAV_DIR / "latest.gcode.tmp"
+            tmp_path.write_text(gcode, encoding="utf-8")
+            os.replace(tmp_path, gcode_path)
+            _draw_version += 1
+            save_persisted_state()
+            return _draw_version
 
 
     def engine_request(method: str, path: str, body: bytes | None = None,
@@ -317,17 +333,14 @@ data:
 
             if path == "/status":
                 latest_path = WAV_DIR / "latest.wav"
-                now = time.monotonic()
+                latest_gcode_path = WAV_DIR / "latest.gcode"
                 with _state_lock:
-                    online = (_robot_last_seen > 0.0) and ((now - _robot_last_seen) <= ROBOT_OFFLINE_SEC)
-                    state = _robot_state if online else "offline"
                     has_custom = _has_custom_voice and latest_path.exists()
                     custom_bytes = latest_path.stat().st_size if has_custom else 0
+                    has_draw = latest_gcode_path.exists() and latest_gcode_path.stat().st_size > 0
                     payload = {
-                        "online": online,
-                        "state": state,
-                        "busy": (state != "idle"),
-                        "queueLength": len(_job_queue),
+                        "hasLatestDraw": has_draw,
+                        "drawVersion": _draw_version,
                         "hasCustomVoice": has_custom,
                         "customVoiceBytes": custom_bytes,
                         "customVoiceText": _custom_voice_text if has_custom else "",
@@ -507,7 +520,6 @@ data:
                 return
 
             if path == "/draw":
-                global _next_job_id
                 raw_body = self._read_body(MAX_GCODE_BYTES)
                 if raw_body is None or len(raw_body) == 0:
                     self._send_text(400, "Empty or too large G-code payload")
@@ -517,32 +529,20 @@ data:
                     self._send_text(400, "Empty G-code payload")
                     return
 
-                with _state_lock:
-                    if len(_job_queue) >= MAX_QUEUE_JOBS:
-                        self._send_text(409, "Draw queue is full")
-                        return
-                    job_id = _next_job_id
-                    _next_job_id += 1
-                    _job_queue.append((job_id, gcode + "\n"))
-                    q_len = len(_job_queue)
-
-                print(f"[Draw] Enqueued job #{job_id} ({len(gcode)} bytes, queue={q_len})")
-                self._send_text(200, f"OK (job #{job_id})")
+                ver = save_latest_gcode(gcode + "\n")
+                print(f"[Draw] Saved latest G-code v{ver} ({len(gcode)} bytes)")
+                self._send_text(200, f"OK (v{ver})")
                 return
 
-            if path == "/api/robot/poll":
+            if path in ("/api/robot/fetch", "/api/robot/poll"):
                 if not self._check_auth():
                     self._send_text(401, "unauthorized")
                     return
 
-                global _robot_state, _robot_last_seen
                 raw_body = self._read_body(2048) or b""
                 params = urllib.parse.parse_qs(raw_body.decode("utf-8", errors="ignore"))
-                state = (params.get("state", ["idle"])[0] or "idle").strip()
 
                 with _state_lock:
-                    _robot_state = state
-                    _robot_last_seen = time.monotonic()
                     for key in ("xMin", "xMax", "yMin", "yMax"):
                         if key in params and params[key]:
                             try:
@@ -550,23 +550,24 @@ data:
                             except ValueError:
                                 pass
 
-                    job_id = 0
+                    latest_gcode_path = WAV_DIR / "latest.gcode"
                     gcode = ""
-                    if state == "idle" and _job_queue:
-                        job_id, gcode = _job_queue.popleft()
-                        print(f"[Poll] Dispatched job #{job_id} to robot ({len(gcode)} bytes)")
+                    if latest_gcode_path.exists():
+                        gcode = latest_gcode_path.read_text(encoding="utf-8")
 
                     has_custom = _has_custom_voice and (WAV_DIR / "latest.wav").exists()
+                    has_job = len(gcode.strip()) > 0
                     lines = [
                         f"voice_version={_voice_version}",
                         f"has_custom_voice={1 if has_custom else 0}",
                         f"custom_voice_text={_custom_voice_text if has_custom else ''}",
-                        f"has_job={1 if job_id > 0 else 0}",
-                        f"job_id={job_id}",
+                        f"has_job={1 if has_job else 0}",
+                        f"job_id={_draw_version if has_job else 0}",
                     ]
                     resp_text = "\n".join(lines) + "\n"
-                    if job_id > 0:
+                    if has_job:
                         resp_text += "---GCODE---\n" + gcode
+                        print(f"[Fetch] Served latest G-code v{_draw_version} ({len(gcode)} bytes) to M5Stack")
 
                 self._send_text(200, resp_text)
                 return

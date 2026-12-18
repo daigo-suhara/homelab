@@ -277,10 +277,10 @@ data:
 
         <div class="controls">
           <button id="clearBtn" class="btn-clear" type="button">クリア</button>
-          <button id="sendBtn" class="btn-send" type="button">送信（描画開始）</button>
+          <button id="sendBtn" class="btn-send" type="button">送信（M5Stackへセット）</button>
         </div>
 
-        <div id="statusBox" class="status-box">画面に文字や線を描いて「送信」を押してください。</div>
+        <div id="statusBox" class="status-box">文字や絵を描いて「送信」を押したあと、M5Stack の真ん中ボタン（BtnB）を押すと描画が始まります。</div>
 
         <section class="section">
           <div class="section-head">
@@ -806,7 +806,7 @@ data:
               const bodyText = await res.text();
               if (res.ok) {
                 const voiceNote = hasCustomVoice ? '（完了時: カスタム音声）' : '（完了時: ランダムボイス）';
-                setStatus(`描画ジョブを登録しました！M5Stack が自動で描画を開始します。${voiceNote}`, 'ok');
+                setStatus(`サーバーへセットしました！M5Stack の真ん中ボタン（BtnB）を押すと読み込んで描画を開始します。${voiceNote}`, 'ok');
               } else {
                 setStatus(`送信エラー (${res.status}): ${bodyText || res.statusText}`, 'err');
               }
@@ -857,33 +857,14 @@ data:
               const res = await fetch('/status');
               if (!res.ok) throw new Error(`HTTP ${res.status}`);
               const data = await res.json();
-              const stateMap = {
-                idle: 'M5Stack 待機中',
-                ready: 'M5Stack BtnB待ち',
-                drawing: 'M5Stack 描画中',
-                celebrate: '完了演出中',
-                error: 'エラー',
-                calibration: 'キャリブレーション中',
-                offline: 'M5Stack オフライン'
-              };
-              const st = data.online ? (data.state || 'idle') : 'offline';
-              robotBadgeEl.textContent = stateMap[st] || st;
-              if (st === 'idle') {
+              if (data.hasLatestDraw) {
+                robotBadgeEl.textContent = `描画セット済み (v${data.drawVersion || 1})`;
                 robotBadgeEl.className = 'badge idle';
-              } else if (st === 'offline' || st === 'error') {
-                robotBadgeEl.className = 'badge err';
               } else {
+                robotBadgeEl.textContent = '描画データ未設定';
                 robotBadgeEl.className = 'badge busy';
               }
-
-              const qLen = Number(data.queueLength || 0);
-              if (qLen > 0) {
-                queueBadgeEl.style.display = 'inline-block';
-                queueBadgeEl.textContent = `待ち: ${qLen}件`;
-                queueBadgeEl.className = 'badge busy';
-              } else {
-                queueBadgeEl.style.display = 'none';
-              }
+              queueBadgeEl.style.display = 'none';
 
               hasCustomVoice = Boolean(data.hasCustomVoice);
               savedVoiceText = data.customVoiceText || '';
