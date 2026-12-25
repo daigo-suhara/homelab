@@ -3,7 +3,7 @@ kind: Ironic
 metadata:
   name: ironic
 spec:
-  version: "38.0"
+  version: "40.0"
   networking:
     interface: ens18
     ipAddress: 172.16.0.20

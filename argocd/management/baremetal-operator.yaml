@@ -9,8 +9,11 @@ spec:
   project: default
   source:
     repoURL: https://github.com/metal3-io/baremetal-operator.git
-    targetRevision: v0.13.2
+    targetRevision: v0.15.0
     path: config/use-irso
+    kustomize:
+      images:
+        - quay.io/metal3-io/baremetal-operator=quay.io/metal3-io/baremetal-operator:v0.15.0
   destination:
     server: https://kubernetes.default.svc
     namespace: baremetal-operator-system
@@ -26,3 +29,4 @@ spec:
         maxDuration: 3m
     syncOptions:
       - CreateNamespace=true
+      - ServerSideApply=true

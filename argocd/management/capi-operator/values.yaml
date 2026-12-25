@@ -1,35 +1,37 @@
+enableHelmHook: false
+
 core:
   cluster-api:
     namespace: capi-system
-    version: v1.14.1
+    version: v1.15.1
     createNamespace: true
 
 bootstrap:
   kubeadm:
     namespace: capi-kubeadm-bootstrap-system
-    version: v1.14.1
+    version: v1.15.1
     createNamespace: true
 
 controlPlane:
   kubeadm:
     namespace: capi-kubeadm-control-plane-system
-    version: v1.14.1
+    version: v1.15.1
     createNamespace: true
 
 infrastructure:
   metal3:
     namespace: capi-metal3-system
-    version: v1.13.2
+    version: v1.15.0
     createNamespace: true
 
 ipam:
   metal3:
     namespace: capi-metal3-system
-    version: v1.11.0
-    createNamespace: true
+    version: v1.15.0
+    createNamespace: false
 
 addon:
   helm:
     namespace: caaph-system
-    version: v0.4.1
+    version: v0.6.6
     createNamespace: true

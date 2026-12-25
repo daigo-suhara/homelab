@@ -9,7 +9,7 @@ spec:
   project: default
   source:
     repoURL: https://github.com/metal3-io/ironic-standalone-operator.git
-    targetRevision: v0.11.0
+    targetRevision: v0.13.0
     path: config/default
   destination:
     server: https://kubernetes.default.svc
@@ -26,3 +26,4 @@ spec:
         maxDuration: 3m
     syncOptions:
       - CreateNamespace=true
+      - ServerSideApply=true
