@@ -19,9 +19,9 @@ spec:
         configRef:
           apiGroup: bootstrap.cluster.x-k8s.io
           kind: KubeadmConfigTemplate
-          name: homelab-worker
+          name: homelab-worker-v1-37-4
       infrastructureRef:
         apiGroup: infrastructure.cluster.x-k8s.io
         kind: Metal3MachineTemplate
         name: homelab-worker
-      version: v1.36.4
+      version: v1.37.4

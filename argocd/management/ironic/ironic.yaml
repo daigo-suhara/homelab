@@ -22,4 +22,4 @@ spec:
       rangeBegin: 172.16.10.101
       rangeEnd: 172.16.10.200
       gatewayAddress: 172.16.0.1
-      dnsAddress: 8.8.8.8
+      dnsAddress: 1.1.1.1
