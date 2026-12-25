@@ -8,6 +8,10 @@ spec:
     enabled: true
     disableServiceMonitor: true
     sensorCollectionInterval: 60
+  extraConfig:
+    - group: sensor_data
+      name: data_types
+      value: "Fan,Voltage,Power,System,Watchdog2,Management,Version"
   networking:
     interface: ens18
     ipAddress: 172.16.0.20
