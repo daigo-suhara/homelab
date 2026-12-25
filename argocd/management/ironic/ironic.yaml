@@ -4,6 +4,10 @@ metadata:
   name: ironic
 spec:
   version: "40.0"
+  prometheusExporter:
+    enabled: true
+    disableServiceMonitor: true
+    sensorCollectionInterval: 60
   networking:
     interface: ens18
     ipAddress: 172.16.0.20

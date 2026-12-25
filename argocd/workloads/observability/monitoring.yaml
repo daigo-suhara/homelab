@@ -60,6 +60,12 @@ spec:
         prometheus:
           prometheusSpec:
             retention: 15d
+            additionalScrapeConfigs:
+              - job_name: ironic-baremetal
+                scrape_interval: 60s
+                static_configs:
+                  - targets:
+                      - 172.16.0.20:9608
             resources:
               requests: { cpu: 200m, memory: 512Mi }
               limits:   { memory: 2Gi }
