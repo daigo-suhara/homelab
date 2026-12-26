@@ -47,3 +47,14 @@ spec:
         mode: Terminate
         certificateRefs:
           - name: maidroid-pochizo-com-tls
+    - name: https-prow-pochizo-com
+      protocol: HTTPS
+      port: 443
+      hostname: prow.pochizo.com
+      allowedRoutes:
+        namespaces:
+          from: All
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: prow-pochizo-com-tls

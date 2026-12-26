@@ -7,3 +7,5 @@ resources:
   - image-updater.yaml
   - public-gateway/application.yaml
   - external-secrets.yaml
+  - prow-crd.yaml
+  - prow.yaml

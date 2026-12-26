@@ -1,0 +1,23 @@
+# ProwJob CRD is a cluster-scoped platform resource.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: prow-crd
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-20"
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/kubernetes-sigs/prow.git
+    targetRevision: 6bd4a074dfe4dedbd4d4e2339abb69ef08e1d730
+    path: config/prow/cluster/prowjob-crd
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: default
+  syncPolicy:
+    automated: { prune: true, selfHeal: true }
+    syncOptions: [ServerSideApply=true]
+    retry:
+      limit: 10
+      backoff: { duration: 30s, factor: 2, maxDuration: 5m }
